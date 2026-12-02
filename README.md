@@ -16,7 +16,7 @@ pi-read sits in between. The agent asks for the files it needs; you see the requ
 ## How it works
 
 1. **The agent asks.** It calls the `request_root_read` tool with the files it wants, how long it needs them, and why.
-2. **You approve.** pi shows you the request (files, duration, reason), then sudo asks for your password (see [Password prompt](#password-prompt)). Typing it approves the request; cancelling refuses it. By default sudo asks for the password for every request. If you turn on the remembered password (`install.sh --password-timeout`), a request on pi's terminal within that time asks Yes or No instead.
+2. **You approve.** pi shows you the request (files, duration, reason), then sudo asks for your password (see [Password prompt](#password-prompt)). Typing it approves the request; cancelling refuses it. By default sudo asks for the password for every request. If you turn on the remembered password (`install.sh --password-timeout`), a request on pi's terminal within that time asks Yes or No instead. With automatic approval (`install.sh --auto-approve`), it asks nothing while sudo remembers the password.
 3. **The files are copied and filtered.** A small root-owned script, `pi-share`, copies the files into `/run/pi-share/`, which lives in RAM, and runs [gitleaks](https://github.com/gitleaks/gitleaks) over the copies before anyone can read them: every secret gitleaks flags is replaced with `[REDACTED]` (its whole line when the secret cannot be located safely), so it never reaches the agent (see [Filtering](#filtering)). The copies stay owned by root: an ACL entry lets your user read them and nobody else, and you cannot change them or add files next to them. No real file is changed.
 4. **The agent reads the copies.** The tool tells the agent where each copy is, and it reads them with its normal tools.
 5. **The copies are deleted** when the time is up, or earlier if pi exits first. Both are enforced by a root systemd service that `pi-share` starts for each share, so they work even if pi crashes, and need no second password. `pi-share` asks that service when it is due and reports the real deadline, which is a little earlier than "now + duration", since the copying takes time. A reboot clears the copies too, because `/run` is emptied on every boot.
@@ -129,6 +129,15 @@ password for `pi-share` for that time, and every approved request starts the tim
 request with a **Yes / No** question instead of the password prompt: nothing is selected at first,
 left selects Yes, right selects No, enter confirms, and esc refuses. No refuses without running sudo.
 
+**Automatic approval.** Also off by default. With `install.sh --auto-approve`, a request on
+pi's terminal is approved without the Yes/No question while sudo remembers the password: the
+request is still shown, then `sudo pi-share` runs with no prompt. When sudo no longer remembers
+the password, it asks for it as usual, and the next request is automatic again. This applies to
+both request tools. Turn it off with `install.sh --no-auto-approve`; a plain `install.sh` keeps
+the setting. The mode is a root-owned marker at `/usr/local/etc/pi-read/auto-approve`, installed
+by `install.sh`, so the agent running as you cannot switch it on. It does nothing while the
+password timeout is `0`.
+
 - The remembered password works only for `pi-share`, and only for the pi that it was typed in.
   Other sudo commands, other pi sessions, subagents and commands the agent runs through its bash
   tool still ask (but see the `pi.exec()` caveat below), and
@@ -136,6 +145,9 @@ left selects Yes, right selects No, enter confirms, and esc refuses. No refuses 
   keeps it in its own directory (`timestampdir=/run/sudo/pi-read`) and ties it to the pi process
   (`timestamp_type=ppid`).
 - The tmux popup and the graphical askpass always ask for the password: pi cannot ask Yes or No there.
+- Automatic approval only removes the Yes/No question: it does not extend the password timeout,
+  and it does nothing when sudo would ask for the password. It has the same `pi.exec()` caveat as
+  the remembered password below.
 - Set the time with `install.sh --password-timeout DURATION` (`45s`, `2m`, up to `1h`; `0`, the
   default, asks for the password every time). Later runs of install.sh without the option keep the
   time already installed; a first install asks every time.
@@ -146,6 +158,11 @@ left selects Yes, right selects No, enter confirms, and esc refuses. No refuses 
   time and approve a request with no question. And before asking Yes or No, pi checks with
   `sudo -n pi-share --probe` whether sudo still remembers the password: that check starts the time
   again, even when you then answer No.
+- **Why automatic approval is off by default.** The Yes/No question is what makes a process pi
+  starts in pi's own session (such as an extension tool that runs agent text through `pi.exec()`)
+  wait for you before it can approve a request. With automatic approval on, such a process can have
+  requests approved with no question at all while sudo remembers the password. Turn it on only if
+  you accept that; `install.sh --no-auto-approve` brings the question back.
 
 ### Limits
 
@@ -154,6 +171,7 @@ left selects Yes, right selects No, enter confirms, and esc refuses. No refuses 
 | Longest share | 60 minutes (`1h`). Built into `pi-share`; nothing the agent asks for can raise it |
 | Default share | 15 minutes (`15m`) |
 | Password remembered | Off by default (`install.sh --password-timeout`, `0` to `1h`), on pi's terminal only |
+| Automatic approval | Off by default (`install.sh --auto-approve`), on pi's terminal only, while sudo remembers the password |
 | Size per share | 50 MB, since the copies use RAM |
 | Listing depth | 10 levels (default 1) |
 | Listing size | 5000 entries per directory, 30 seconds per directory |
@@ -244,7 +262,8 @@ Remove the system files first, then the extension (`pi remove` deletes the copy 
 pi remove git:github.com/Dr-Dd/pi-read
 ```
 
-`--uninstall` keeps your never-share list; `--uninstall --purge` removes that too.
+`--uninstall` keeps your never-share list and removes the automatic-approval marker with the other
+system files; `--uninstall --purge` removes the list too.
 
 Requirements: Linux with systemd (its `/run` tmpfs needs ACL support, the default), sudo, `setfacl` (the `acl` package), [gitleaks](https://github.com/gitleaks/gitleaks) 8.21.3 or newer,
 and pi. gitleaks has to be root-owned and not writable by your user (a distribution package is fine);
@@ -292,10 +311,13 @@ the git source, not next to it), then run `./install.sh` from the clone.
   know, or on a line with no key at all), one inside an archive, or one in a file gitleaks skipped
   (it warns instead of failing when it cannot read a file) still reaches the copy.
 - **Secrets missing from the list.** The list blocks known secrets; you still approve every file.
-- **Yes instead of a password.** If you turn on the remembered password, answering Yes is enough
-  to approve a request while sudo remembers it: read it before you answer. A process pi starts in
-  pi's own session may even approve one with no question (see [Remembered password](#password-prompt)).
-  `install.sh --password-timeout 0`, the default, brings back the password for every request.
+- **Yes instead of a password, or no question at all.** If you turn on the remembered password,
+  answering Yes is enough to approve a request while sudo remembers it: read it before you answer.
+  With automatic approval on, no question is asked at all while sudo remembers it, and a process
+  pi starts in pi's own session may approve one with no question (see
+  [Remembered password](#password-prompt)). `install.sh --password-timeout 0`, the default, brings
+  back the password for every request, and `install.sh --no-auto-approve` brings back the Yes/No
+  question.
 
 ## Roadmap
 

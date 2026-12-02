@@ -92,7 +92,7 @@ run_install() {
 	run_install --uninstall --purge
 	[ "$status" -eq 0 ]
 	run cat "$LOG"
-	[ "${lines[0]}" = "sudo rm -f -- /usr/local/bin/pi-share /etc/sudoers.d/pi-read" ]
+	[ "${lines[0]}" = "sudo rm -f -- /usr/local/bin/pi-share /etc/sudoers.d/pi-read /usr/local/etc/pi-read/auto-approve" ]
 	[ "${lines[1]}" = "sudo rm -f -- $LIST" ]
 	[ "${lines[2]}" = "sudo rmdir -- /usr/local/etc/pi-read" ]
 	[ "${#lines[@]}" -eq 3 ]

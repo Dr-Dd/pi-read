@@ -12,6 +12,10 @@
 #   ./install.sh --password-timeout D the same, with sudo remembering the password for pi-share
 #                                     for D (90, 90s, 2m, 1h; 0, the default, asks every time);
 #                                     D is kept by later runs without the option
+#   ./install.sh --auto-approve       approve requests on pi's terminal without the Yes/No
+#                                     question while sudo remembers the password (off by default;
+#                                     plain runs keep the setting)
+#   ./install.sh --no-auto-approve    turn automatic approval off
 #   ./install.sh --reset-never-share  replace the never-share list with the shipped defaults
 #   ./install.sh --uninstall          remove all of them but the never-share list
 #   ./install.sh --uninstall --purge  remove the never-share list too
@@ -33,6 +37,10 @@ readonly SUDOERS_DEST=/etc/sudoers.d/pi-read
 # in src/config.ts); tests/never-share-path.test.ts fails when they differ. Root edits it in place.
 readonly NEVER_SHARE_DIR=/usr/local/etc/pi-read
 readonly NEVER_SHARE_DEST=${NEVER_SHARE_DIR}/never-share.list
+# The marker the extension reads (AUTO_APPROVE_PATH in src/config.ts): while it is installed,
+# requests on pi's terminal are approved without the Yes/No question when sudo remembers the
+# password. Root-owned so the agent cannot switch it on.
+readonly AUTO_APPROVE_DEST=${NEVER_SHARE_DIR}/auto-approve
 # The pi package source, without a ref (pi matches packages by repository, not by ref).
 # tests/install-source.test.ts checks README.md installs this source as it is.
 readonly PI_SOURCE=git:github.com/Dr-Dd/pi-read
@@ -51,7 +59,7 @@ die() {
 }
 
 usage() {
-	echo "usage: ./install.sh [--password-timeout DURATION | --reset-never-share | --uninstall [--purge]]" >&2
+	echo "usage: ./install.sh [--password-timeout DURATION | --auto-approve | --no-auto-approve | --reset-never-share | --uninstall [--purge]]" >&2
 	exit "${1:-2}"
 }
 
@@ -165,10 +173,11 @@ ensure_never_share() {
 	fi
 }
 
-# do_install [SECONDS]: install, with sudo remembering the password for SECONDS; without it, for
-# the time of the rule already installed, or the default when there is none.
+# do_install [SECONDS] [AUTO]: install, with sudo remembering the password for SECONDS; without it,
+# for the time of the rule already installed, or the default when there is none. AUTO is on, off or
+# keep (the default): whether the automatic-approval marker is installed, removed or left alone.
 do_install() {
-	local dir tmp seconds=${1-} kept=0
+	local dir tmp seconds=${1-} auto=${2:-keep} kept=0
 	dir=$(repo_dir)
 	preflight sudo visudo systemctl systemd-run gitleaks setfacl
 	if [[ -z ${seconds} ]]; then
@@ -196,19 +205,44 @@ do_install() {
 		die "sudo's configuration did not validate with ${SUDOERS_DEST}; removed it"
 	fi
 
+	case ${auto} in
+	on)
+		# An empty root-owned marker: its presence turns automatic approval on.
+		sudo install -m 0644 -o root -g root -- /dev/null "${AUTO_APPROVE_DEST}" ||
+			die "could not install ${AUTO_APPROVE_DEST}"
+		;;
+	off)
+		sudo rm -f -- "${AUTO_APPROVE_DEST}" || die "could not remove ${AUTO_APPROVE_DEST}"
+		;;
+	keep) ;;
+	*) die "invalid automatic-approval setting: ${auto}" ;;
+	esac
+
 	echo "Installed pi-read's system files:"
 	echo "  pi-share      ${PI_SHARE_DEST}"
 	echo "  never-share   ${NEVER_SHARE_DEST} (edit with: sudoedit ${NEVER_SHARE_DEST})"
 	echo "  sudoers rule  ${SUDOERS_DEST}"
+	if [[ ${auto} == on ]]; then
+		echo "  auto-approve  ${AUTO_APPROVE_DEST} (on while sudo remembers the password)"
+	fi
 	if ((seconds == 0)); then
 		echo "sudo asks for your password for pi-share every time."
 	else
 		echo "sudo remembers your password for pi-share for ${seconds} seconds."
 	fi
+	if [[ ${auto} == on ]]; then
+		echo "Automatic approval is on while sudo remembers your password."
+		if ((seconds == 0)); then
+			echo "Automatic approval has no effect until sudo remembers the password (run ${dir}/install.sh --password-timeout DURATION)."
+		fi
+	elif [[ ${auto} == off ]]; then
+		echo "Automatic approval is off."
+	fi
 	if ((kept)); then
 		echo "Kept the password timeout of the installed rule."
 	fi
 	echo "Change it with: ${dir}/install.sh --password-timeout DURATION (0 asks every time); later runs keep it."
+	echo "Automatic approval: ${dir}/install.sh --auto-approve (off by default; --no-auto-approve turns it off)."
 	echo "The pi extension is installed separately: pi install ${PI_SOURCE}"
 	echo "Run ${dir}/install.sh again after every pi update of pi-read."
 	echo "Remove the system files with: ${dir}/install.sh --uninstall"
@@ -230,7 +264,7 @@ do_uninstall() {
 	preflight sudo
 	# Running shares expire on their own: their cleanup service does not use pi-share.
 	echo "Removing ${PI_SHARE_DEST} and ${SUDOERS_DEST} (needs sudo)"
-	sudo rm -f -- "${PI_SHARE_DEST}" "${SUDOERS_DEST}" || die "could not remove the system files"
+	sudo rm -f -- "${PI_SHARE_DEST}" "${SUDOERS_DEST}" "${AUTO_APPROVE_DEST}" || die "could not remove the system files"
 	if [[ ${purge} == purge ]]; then
 		echo "Removing ${NEVER_SHARE_DEST}"
 		sudo rm -f -- "${NEVER_SHARE_DEST}" || die "could not remove ${NEVER_SHARE_DEST}"
@@ -250,6 +284,8 @@ main() {
 		case $1 in
 		--uninstall) do_uninstall ;;
 		--reset-never-share) do_reset_never_share ;;
+		--auto-approve) do_install "" on ;;
+		--no-auto-approve) do_install "" off ;;
 		--password-timeout) usage ;;
 		-h | --help) usage 0 ;;
 		*) usage ;;

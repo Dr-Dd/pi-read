@@ -68,5 +68,5 @@ run_install() {
 	done
 	run env PATH="$STUBS" "$BASH" "$INSTALL" --uninstall
 	[ "$status" -eq 0 ]
-	grep -q '^sudo rm -f -- /usr/local/bin/pi-share /etc/sudoers.d/pi-read$' "$LOG"
+	grep -q '^sudo rm -f -- /usr/local/bin/pi-share /etc/sudoers.d/pi-read /usr/local/etc/pi-read/auto-approve$' "$LOG"
 }

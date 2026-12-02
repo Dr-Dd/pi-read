@@ -89,10 +89,10 @@ run_install() {
 	[ ! -s "$LOG" ]
 }
 
-@test "--uninstall: sudo removes both files" {
+@test "--uninstall: sudo removes all three files" {
 	run_install --uninstall
 	[ "$status" -eq 0 ]
 	run cat "$LOG"
-	[ "${lines[0]}" = "sudo rm -f -- /usr/local/bin/pi-share /etc/sudoers.d/pi-read" ]
+	[ "${lines[0]}" = "sudo rm -f -- /usr/local/bin/pi-share /etc/sudoers.d/pi-read /usr/local/etc/pi-read/auto-approve" ]
 	[ "${#lines[@]}" -eq 1 ]
 }

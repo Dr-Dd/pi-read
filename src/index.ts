@@ -5,6 +5,7 @@
 
 import type { ExtensionAPI, ExtensionToolContext } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { autoApproveEnabled } from "./auto-approve.ts";
 import { PI_SHARE_PATH } from "./config.ts";
 import { confirmComponent } from "./confirm.ts";
 import { forAgent, forUser, type InstallProblem, installProblem } from "./helper.ts";
@@ -101,10 +102,17 @@ const REFUSED = "refused";
 
 /**
  * On pi's terminal, when sudo still remembers the password, it would approve without asking: pi
- * asks yes/no first instead. Esc, or No, refuses.
+ * asks yes/no first instead. With automatic approval on, the request is approved without that
+ * question; the password check itself is unchanged. Esc, or No, refuses.
  */
-async function confirmIfRemembered(description: string, sudo: string, ctx: ExtensionToolContext): Promise<boolean> {
+async function confirmIfRemembered(
+	description: string,
+	sudo: string,
+	ctx: ExtensionToolContext,
+	autoApprove: () => boolean,
+): Promise<boolean> {
 	if (!(await sudoRemembers(PI_SHARE_PATH, { sudo }))) return true;
+	if (autoApprove()) return true;
 	return ctx.ui.custom<boolean>(
 		(tui, theme, _kb, done) => confirmComponent(description, theme, done, () => tui.requestRender()),
 		{ blocked: { kind: "permission", message: "pi-read: approve the request?" } },
@@ -125,6 +133,7 @@ async function runWith(
 	signal: AbortSignal | undefined,
 	input: TerminalInput,
 	programs: Programs,
+	autoApprove: () => boolean,
 ): Promise<RunResult | typeof REFUSED | undefined> {
 	const { sudo, lookup } = programs;
 	// The terminal and the popup print the request once, then sudo asks only the question (also on
@@ -132,7 +141,7 @@ async function runWith(
 	const { description } = approval;
 	switch (method) {
 		case "tui":
-			if (!(await confirmIfRemembered(description, sudo, ctx))) return REFUSED;
+			if (!(await confirmIfRemembered(description, sudo, ctx, autoApprove))) return REFUSED;
 			return ctx.ui.custom<RunResult>((tui, _theme, _kb, done) => {
 				tui.stop();
 				// Drain input still on its way (mouse-wheel reports, key releases) before sudo reads the
@@ -186,6 +195,7 @@ async function share(
 	signal: AbortSignal | undefined,
 	input: TerminalInput,
 	lookup: Lookup,
+	autoApprove: () => boolean,
 ) {
 	const methods = choosePromptMethods(process.env, ctx.mode, lookup.command, lookup.file);
 	if (methods.length === 0) {
@@ -200,7 +210,7 @@ async function share(
 		);
 	}
 	for (const method of methods) {
-		const result = await runWith(method, approval, command, ctx, signal, input, { sudo, lookup });
+		const result = await runWith(method, approval, command, ctx, signal, input, { sudo, lookup }, autoApprove);
 		if (!result) continue;
 		if (result === REFUSED) return fail(`The request was refused (${method} confirmation).`, { method });
 		if (result.code !== 0) {
@@ -234,6 +244,10 @@ export interface PiReadOptions {
 	terminalInput?: TerminalInput;
 	/** How sudo, tmux, sh and the askpass are found: trusted system paths only. Tests replace it. */
 	lookup?: Lookup;
+	/**
+	 * Whether automatic approval is on: tests replace the root-owned marker install.sh writes.
+	 */
+	autoApprove?: () => boolean;
 }
 
 /** session_start reasons that warn: pi starting, and /reload (when a fresh pi update takes effect). */
@@ -243,6 +257,7 @@ export default function piRead(pi: ExtensionAPI, options: PiReadOptions = {}): v
 	const checkHelper = options.helperProblem ?? (() => installProblem());
 	const input = options.terminalInput ?? process.stdin;
 	const lookup = options.lookup ?? systemLookup;
+	const autoApprove = options.autoApprove ?? autoApproveEnabled;
 	// Tell the user when install.sh has to run, before the agent's first request fails. Only tells:
 	// running install.sh needs the user's sudo password.
 	pi.on("session_start", (event, ctx) => {
@@ -275,7 +290,18 @@ export default function piRead(pi: ExtensionAPI, options: PiReadOptions = {}): v
 			if (problem) return fail(`request_root_list: ${forAgent(problem)}`);
 			const approval = { description: describeListRequest(req), askpassPrompt: listPrompt(req) };
 			const command = [PI_SHARE_PATH, ...listArgs(req, process.pid)];
-			return share("request_root_list", approval, command, req.duration, formatListResult, ctx, signal, input, lookup);
+			return share(
+				"request_root_list",
+				approval,
+				command,
+				req.duration,
+				formatListResult,
+				ctx,
+				signal,
+				input,
+				lookup,
+				autoApprove,
+			);
 		},
 	});
 	pi.registerTool({
@@ -304,7 +330,18 @@ export default function piRead(pi: ExtensionAPI, options: PiReadOptions = {}): v
 			if (problem) return fail(`request_root_read: ${forAgent(problem)}`);
 			const approval = { description: describeRequest(req), askpassPrompt: sudoPrompt(req) };
 			const command = [PI_SHARE_PATH, ...shareArgs(req, process.pid)];
-			return share("request_root_read", approval, command, req.duration, formatResult, ctx, signal, input, lookup);
+			return share(
+				"request_root_read",
+				approval,
+				command,
+				req.duration,
+				formatResult,
+				ctx,
+				signal,
+				input,
+				lookup,
+				autoApprove,
+			);
 		},
 	});
 }
